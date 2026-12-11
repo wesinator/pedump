@@ -1,6 +1,6 @@
 //==================================
-// PEDUMP - Matt Pietrek 1997
-// FILE: EXEDUMP.C
+// PEDUMP - Matt Pietrek 1997-2001
+// FILE: EXEDUMP.CPP
 //==================================
 
 #include <windows.h>
@@ -44,7 +44,7 @@ void DumpROMOptionalHeader( PIMAGE_ROM_OPTIONAL_HEADER pROMOptHdr )
 // VARIATION on the IMAGE_FIRST_SECTION macro from WINNT.H
 
 #define IMAGE_FIRST_ROM_SECTION( ntheader ) ((PIMAGE_SECTION_HEADER)        \
-    ((DWORD)ntheader +                                                  \
+    ((DWORD_PTR)ntheader +                                                  \
      FIELD_OFFSET( IMAGE_ROM_HEADERS, OptionalHeader ) +                 \
      ((PIMAGE_ROM_HEADERS)(ntheader))->FileHeader.SizeOfOptionalHeader   \
     ))

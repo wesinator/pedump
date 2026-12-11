@@ -1,3 +1,7 @@
+//==================================
+// PEDUMP - Matt Pietrek 1997-2001
+// FILE: COMMON.CPP
+//==================================
 #include <windows.h>
 #include <malloc.h>
 #include <stdio.h>
@@ -82,7 +86,7 @@ COFFSymbol::GetAuxSymbolAsString( PSTR pszBuffer, unsigned cbBuffer )
     {
         if ( (m_pSymbolData->Type & 0xF0) == (IMAGE_SYM_DTYPE_FUNCTION << 4))
         {   
-        	wsprintf( pszBuffer,
+        	sprintf( pszBuffer,
 				"tag: %04X  size: %04X  Line #'s: %08X  next fn: %04X",
             	auxSym->Sym.TagIndex, auxSym->Sym.Misc.TotalSize,
 	            auxSym->Sym.FcnAry.Function.PointerToLinenumber,
@@ -91,15 +95,28 @@ COFFSymbol::GetAuxSymbolAsString( PSTR pszBuffer, unsigned cbBuffer )
     }
     else if ( (m_pSymbolData->StorageClass == IMAGE_SYM_CLASS_STATIC) )
     {
-        wsprintf( pszBuffer,
+        sprintf( pszBuffer,
             "Section: %04X  Len: %05X  Relocs: %04X  LineNums: %04X",
             auxSym->Section.Number, auxSym->Section.Length,
             auxSym->Section.NumberOfRelocations,
             auxSym->Section.NumberOfLinenumbers );
     }
+    else if ( m_pSymbolData->StorageClass == IMAGE_SYM_CLASS_FUNCTION )
+	{
+        sprintf( pszBuffer,
+			"Line #: %u  next fn: %X",
+	        auxSym->Sym.Misc.LnSz.Linenumber,
+    	    auxSym->Sym.FcnAry.Function.PointerToNextFunction);
+	}
+	else if ( m_pSymbolData->StorageClass == IMAGE_SYM_CLASS_CLR_TOKEN )
+	{
+		PWORD pCLRToken = (PWORD)auxSym;
+
+		sprintf( pszBuffer, "val1: %X  val2: %X", *pCLRToken, *(pCLRToken+1) );
+	}
 	else
 	{
-		lstrcpyn( pszBuffer, "<unhandled aux symbol>", cbBuffer );
+		sprintf( pszBuffer, "<unhandled aux symbol %u>", m_pSymbolData->StorageClass );
 	}
 	
 	return TRUE;
@@ -131,14 +148,38 @@ COFFSymbol::GetStorageClassName()
 
 	BYTE storageClass = m_pSymbolData->StorageClass;
 
-    if ( storageClass <= IMAGE_SYM_CLASS_BIT_FIELD )
-        return SzStorageClass1[storageClass];
-
-    if ( (storageClass >= IMAGE_SYM_CLASS_BLOCK) &&
-         (storageClass <= IMAGE_SYM_CLASS_WEAK_EXTERNAL) )
-        return SzStorageClass2[storageClass-IMAGE_SYM_CLASS_BLOCK];
-
-    return "???";
+	switch( storageClass )
+	{
+		case IMAGE_SYM_CLASS_END_OF_FUNCTION: return "END_OF_FUNCTION";
+		case IMAGE_SYM_CLASS_NULL: return "NULL";
+		case IMAGE_SYM_CLASS_AUTOMATIC: return "AUTOMATIC";
+		case IMAGE_SYM_CLASS_EXTERNAL: return "EXTERNAL";
+		case IMAGE_SYM_CLASS_STATIC: return "STATIC";
+		case IMAGE_SYM_CLASS_REGISTER: return "REGISTER";
+		case IMAGE_SYM_CLASS_EXTERNAL_DEF: return "EXTERNAL_DEF";
+		case IMAGE_SYM_CLASS_LABEL: return "LABEL";
+		case IMAGE_SYM_CLASS_UNDEFINED_LABEL: return "UNDEFINED_LABEL";
+		case IMAGE_SYM_CLASS_MEMBER_OF_STRUCT: return "MEMBER_OF_STRUCT";
+		case IMAGE_SYM_CLASS_ARGUMENT: return "ARGUMENT";
+		case IMAGE_SYM_CLASS_STRUCT_TAG: return "STRUCT_TAG";
+		case IMAGE_SYM_CLASS_MEMBER_OF_UNION: return "MEMBER_OF_UNION";
+		case IMAGE_SYM_CLASS_UNION_TAG: return "UNION_TAG";
+		case IMAGE_SYM_CLASS_TYPE_DEFINITION: return "TYPE_DEFINITION";
+		case IMAGE_SYM_CLASS_UNDEFINED_STATIC: return "UNDEFINED_STATIC";
+		case IMAGE_SYM_CLASS_ENUM_TAG: return "ENUM_TAG";
+		case IMAGE_SYM_CLASS_MEMBER_OF_ENUM: return "MEMBER_OF_ENUM";
+		case IMAGE_SYM_CLASS_REGISTER_PARAM: return "REGISTER_PARAM";
+		case IMAGE_SYM_CLASS_BIT_FIELD: return "BIT_FIELD";
+		case IMAGE_SYM_CLASS_FAR_EXTERNAL: return "FAR_EXTERNAL";
+		case IMAGE_SYM_CLASS_BLOCK: return "BLOCK";
+		case IMAGE_SYM_CLASS_FUNCTION: return "FUNCTION";
+		case IMAGE_SYM_CLASS_END_OF_STRUCT: return "END_OF_STRUCT";
+		case IMAGE_SYM_CLASS_FILE: return "FILE";
+		case IMAGE_SYM_CLASS_SECTION: return "SECTION";
+		case IMAGE_SYM_CLASS_WEAK_EXTERNAL: return "WEAK_EXTERNAL";
+		case IMAGE_SYM_CLASS_CLR_TOKEN: return "CLR_TOKEN";
+		default: return "???";
+	}
 }
 
 //============================================================================

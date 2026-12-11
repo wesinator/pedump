@@ -1,6 +1,6 @@
 //==================================
-// PEDUMP - Matt Pietrek 1997
-// FILE: RESDUMP.C
+// PEDUMP - Matt Pietrek 1997-2001
+// FILE: RESDUMP.CPP
 //==================================
 
 #include <windows.h>
@@ -10,21 +10,6 @@
 #include "common.h"
 #include "extrnvar.h"
 #include "resdump.h"
-
-#ifndef max
-#define max(a, b) (((a) > (b)) ? (a) : (b))
-#endif
-
-#ifndef min
-#define min(a, b) (((a) < (b)) ? (a) : (b))
-#endif
-
-// Function prototype (necessary because two functions recurse)
-void DumpResourceDirectory
-(
-    PIMAGE_RESOURCE_DIRECTORY resDir, DWORD resourceBase,
-    DWORD level, DWORD resourceType
-);
 
 // The predefined resource types
 char *SzResourceTypes[] = {
@@ -53,13 +38,12 @@ char *SzResourceTypes[] = {
 "ANIICON"
 };
 
-PIMAGE_RESOURCE_DIRECTORY_ENTRY pStrResEntries = 0;
-PIMAGE_RESOURCE_DIRECTORY_ENTRY pDlgResEntries = 0;
-DWORD cStrResEntries = 0;
-DWORD cDlgResEntries = 0;
+PIMAGE_RESOURCE_DIRECTORY_ENTRY g_pStrResEntries = 0;
+PIMAGE_RESOURCE_DIRECTORY_ENTRY g_pDlgResEntries = 0;
+DWORD g_cStrResEntries = 0;
+DWORD g_cDlgResEntries = 0;
 
-DWORD GetOffsetToDataFromResEntry( 	DWORD base,
-									DWORD resourceBase,
+DWORD GetOffsetToDataFromResEntry( 	PBYTE pResourceBase,
 									PIMAGE_RESOURCE_DIRECTORY_ENTRY pResEntry )
 {
 	// The IMAGE_RESOURCE_DIRECTORY_ENTRY is gonna point to a single
@@ -69,32 +53,195 @@ DWORD GetOffsetToDataFromResEntry( 	DWORD base,
 	// other words, traverse down a level.
 
 	PIMAGE_RESOURCE_DIRECTORY pStupidResDir;
-	pStupidResDir = (PIMAGE_RESOURCE_DIRECTORY)
-                    (resourceBase + pResEntry->OffsetToDirectory);
+	pStupidResDir = (PIMAGE_RESOURCE_DIRECTORY)(pResourceBase + pResEntry->OffsetToDirectory);
 
     PIMAGE_RESOURCE_DIRECTORY_ENTRY pResDirEntry =
 	    	(PIMAGE_RESOURCE_DIRECTORY_ENTRY)(pStupidResDir + 1);// PTR MATH
 
 	PIMAGE_RESOURCE_DATA_ENTRY pResDataEntry =
-			(PIMAGE_RESOURCE_DATA_ENTRY)(resourceBase +
-										 pResDirEntry->OffsetToData);
+			(PIMAGE_RESOURCE_DATA_ENTRY)(pResourceBase + pResDirEntry->OffsetToData);
 
 	return pResDataEntry->OffsetToData;
 }
 
-void DumpStringTable( 	DWORD base,
-						PIMAGE_NT_HEADERS pNTHeader,
-						DWORD resourceBase,
+
+// Get an ASCII string representing a resource type
+void GetResourceTypeName(DWORD type, PSTR buffer, UINT cBytes)
+{
+    if ( type <= (WORD)RT_ANIICON )
+        strncpy(buffer, SzResourceTypes[type], cBytes);
+    else
+        sprintf(buffer, "%X", type);
+}
+
+//
+// If a resource entry has a string name (rather than an ID), go find
+// the string and convert it from unicode to ascii.
+//
+void GetResourceNameFromId
+(
+    DWORD id, PBYTE pResourceBase, PSTR buffer, UINT cBytes
+)
+{
+    PIMAGE_RESOURCE_DIR_STRING_U prdsu;
+
+    // If it's a regular ID, just format it.
+    if ( !(id & IMAGE_RESOURCE_NAME_IS_STRING) )
+    {
+        sprintf(buffer, "%X", id);
+        return;
+    }
+    
+    id &= 0x7FFFFFFF;
+    prdsu = MakePtr(PIMAGE_RESOURCE_DIR_STRING_U, pResourceBase, id);
+
+    // prdsu->Length is the number of unicode characters
+    WideCharToMultiByte(CP_ACP, 0, prdsu->NameString, prdsu->Length,
+                        buffer, cBytes, 0, 0);
+    buffer[ min(cBytes-1,prdsu->Length) ] = 0;  // Null terminate it!!!
+}
+
+//
+// Dump the information about one resource directory entry.  If the
+// entry is for a subdirectory, call the directory dumping routine
+// instead of printing information in this routine.
+//
+void DumpResourceEntry(
+    PIMAGE_RESOURCE_DIRECTORY_ENTRY pResDirEntry,
+    PBYTE pResourceBase,
+    DWORD level )
+{
+    UINT i;
+    char nameBuffer[128];
+    PIMAGE_RESOURCE_DATA_ENTRY pResDataEntry;
+    
+    if ( pResDirEntry->OffsetToData & IMAGE_RESOURCE_DATA_IS_DIRECTORY )
+    {
+        DumpResourceDirectory( (PIMAGE_RESOURCE_DIRECTORY)
+            ((pResDirEntry->OffsetToData & 0x7FFFFFFF) + pResourceBase),
+            pResourceBase, level, pResDirEntry->Name);
+        return;
+    }
+
+    // Spit out the spacing for the level indentation
+    for ( i=0; i < level; i++ )
+        printf("    ");
+
+    if ( pResDirEntry->Name & IMAGE_RESOURCE_NAME_IS_STRING )
+    {
+        GetResourceNameFromId(pResDirEntry->Name, pResourceBase, nameBuffer,
+                              sizeof(nameBuffer));
+        printf("Name: %s  DataEntryOffs: %08X\n",
+            nameBuffer, pResDirEntry->OffsetToData);
+    }
+    else
+    {
+        printf("ID: %08X  DataEntryOffs: %08X\n",
+                pResDirEntry->Name, pResDirEntry->OffsetToData);
+    }
+    
+    // the resDirEntry->OffsetToData is a pointer to an
+    // IMAGE_RESOURCE_DATA_ENTRY.  Go dump out that information.  First,
+    // spit out the proper indentation
+    for ( i=0; i < level; i++ )
+        printf("    ");
+    
+    pResDataEntry = MakePtr(PIMAGE_RESOURCE_DATA_ENTRY, pResourceBase, pResDirEntry->OffsetToData);
+    printf("DataRVA: %05X  DataSize: %05X  CodePage: %X\n",
+            pResDataEntry->OffsetToData, pResDataEntry->Size,
+            pResDataEntry->CodePage);
+}
+
+//
+// Dump the information about one resource directory.
+//
+void DumpResourceDirectory(	PIMAGE_RESOURCE_DIRECTORY pResDir,
+							PBYTE pResourceBase,
+							DWORD level,
+							DWORD resourceType )
+{
+    PIMAGE_RESOURCE_DIRECTORY_ENTRY resDirEntry;
+    char szType[64];
+    UINT i;
+
+    // Level 1 resources are the resource types
+    if ( level == 1 )
+    {
+		printf( "    ---------------------------------------------------"
+	            "-----------\n" );
+
+		if ( resourceType & IMAGE_RESOURCE_NAME_IS_STRING )
+		{
+			GetResourceNameFromId( resourceType, pResourceBase,
+									szType, sizeof(szType) );
+		}
+		else
+		{
+	        GetResourceTypeName( resourceType, szType, sizeof(szType) );
+		}
+	}
+    else    // All other levels, just print out the regular id or name
+    {
+        GetResourceNameFromId( resourceType, pResourceBase, szType,
+                               sizeof(szType) );
+    }
+	    
+    // Spit out the spacing for the level indentation
+    for ( i=0; i < level; i++ )
+        printf("    ");
+
+    printf(
+        "ResDir (%s) Entries:%02X (Named:%02X, ID:%02X) TimeDate:%08X",
+        szType, pResDir->NumberOfNamedEntries+ pResDir->NumberOfIdEntries,
+        pResDir->NumberOfNamedEntries, pResDir->NumberOfIdEntries,
+        pResDir->TimeDateStamp );
+        
+	if ( pResDir->MajorVersion || pResDir->MinorVersion )
+		printf( " Vers:%u.%02u", pResDir->MajorVersion, pResDir->MinorVersion );
+	if ( pResDir->Characteristics)
+		printf( " Char:%08X", pResDir->Characteristics );
+	printf( "\n" );
+
+	//
+	// The "directory entries" immediately follow the directory in memory
+	//
+    resDirEntry = (PIMAGE_RESOURCE_DIRECTORY_ENTRY)(pResDir+1);
+
+	// If it's a stringtable, save off info for future use
+	if ( level == 1 && (resourceType == (WORD)RT_STRING))
+	{
+		g_pStrResEntries = resDirEntry;
+		g_cStrResEntries = pResDir->NumberOfIdEntries;
+	}
+
+	// If it's a stringtable, save off info for future use
+	if ( level == 1 && (resourceType == (WORD)RT_DIALOG))
+	{
+		g_pDlgResEntries = resDirEntry;
+		g_cDlgResEntries = pResDir->NumberOfIdEntries;
+	}
+	    
+    for ( i=0; i < pResDir->NumberOfNamedEntries; i++, resDirEntry++ )
+        DumpResourceEntry(resDirEntry, pResourceBase, level+1);
+
+    for ( i=0; i < pResDir->NumberOfIdEntries; i++, resDirEntry++ )
+        DumpResourceEntry(resDirEntry, pResourceBase, level+1);
+}
+
+template <class T>
+void DumpStringTable( 	PBYTE pImageBase,
+						T* pNTHeader,	// 'T' = PIMAGE_NT_HEADERS/32/64
+						PBYTE pResourceBase,
 						PIMAGE_RESOURCE_DIRECTORY_ENTRY pStrResEntry,
 						DWORD cStrResEntries )
 {
 	for ( unsigned i = 0; i < cStrResEntries; i++, pStrResEntry++ )
 	{
 		DWORD offsetToData
-			= GetOffsetToDataFromResEntry( base, resourceBase, pStrResEntry );
+			= GetOffsetToDataFromResEntry( pResourceBase, pStrResEntry );
 			
  		PWORD pStrEntry = (PWORD)GetPtrFromRVA(	offsetToData,
-												pNTHeader, base );
+												pNTHeader, pImageBase );
 		if ( !pStrEntry)
 			break;
 		
@@ -118,7 +265,7 @@ void DumpStringTable( 	DWORD base,
 						case '\r': s = "\\r"; break;
 						case '\n': s = "\\n"; break;
 						default:
-							wsprintf( szBuff, "%c", isprint(c) ? c : '.' );
+							sprintf( szBuff, "%c", isprint(c) ? c : '.' );
 							s=szBuff;
 							break;
 					}
@@ -134,19 +281,22 @@ void DumpStringTable( 	DWORD base,
 	}
 }
 
-void DumpDialogs( 	DWORD base,
-					PIMAGE_NT_HEADERS pNTHeader,
-					DWORD resourceBase,
+//============================================================================
+
+template <class T>
+void DumpDialogs( 	PBYTE pImageBase,
+					T* pNTHeader,	// 'T' = PIMAGE_NT_HEADERS/32/64
+					PBYTE pResourceBase,
 					PIMAGE_RESOURCE_DIRECTORY_ENTRY pDlgResEntry,
 					DWORD cDlgResEntries )
 {
 	for ( unsigned i = 0; i < cDlgResEntries; i++, pDlgResEntry++ )
 	{
 		DWORD offsetToData
-			= GetOffsetToDataFromResEntry( base, resourceBase, pDlgResEntry );
+			= GetOffsetToDataFromResEntry( pResourceBase, pDlgResEntry );
 			
  		PDWORD pDlgStyle = (PDWORD)GetPtrFromRVA(	offsetToData,
-													pNTHeader, base );
+													pNTHeader, pImageBase );
 		if ( !pDlgStyle )
 			break;
 													
@@ -255,7 +405,7 @@ void DumpDialogs( 	DWORD base,
 			{
 				// Control item header....
 				pDlgItemTemplate = (DLGITEMTEMPLATE *)
-									(((DWORD)pDlgItemTemplate+3) & ~3);
+									(((DWORD_PTR)pDlgItemTemplate+3) & ~3);
 				
 				printf( "    style: %08X\n", pDlgItemTemplate->style );			
 				printf( "    extended style: %08X\n",
@@ -320,7 +470,7 @@ void DumpDialogs( 	DWORD base,
 
 				printf( "\n" );
 				
-				PBYTE pCreationData = (PBYTE)(((DWORD)pTitle + 1) & 0xFFFFFFFE);
+				PBYTE pCreationData = (PBYTE)(((DWORD_PTR)pTitle + 1) & (0-2) );	// Round up or down to 2 byte boundary (?)
 				
 				if ( *pCreationData )
 					pCreationData += *pCreationData;
@@ -343,217 +493,74 @@ void DumpDialogs( 	DWORD base,
 	}
 }
 
-// Get an ASCII string representing a resource type
-void GetResourceTypeName(DWORD type, PSTR buffer, UINT cBytes)
-{
-    if ( type <= (WORD)RT_ANIICON )
-        strncpy(buffer, SzResourceTypes[type], cBytes);
-    else
-        sprintf(buffer, "%X", type);
-}
 
-//
-// If a resource entry has a string name (rather than an ID), go find
-// the string and convert it from unicode to ascii.
-//
-void GetResourceNameFromId
-(
-    DWORD id, DWORD resourceBase, PSTR buffer, UINT cBytes
-)
-{
-    PIMAGE_RESOURCE_DIR_STRING_U prdsu;
-
-    // If it's a regular ID, just format it.
-    if ( !(id & IMAGE_RESOURCE_NAME_IS_STRING) )
-    {
-        sprintf(buffer, "%X", id);
-        return;
-    }
-    
-    id &= 0x7FFFFFFF;
-    prdsu = (PIMAGE_RESOURCE_DIR_STRING_U)(resourceBase + id);
-
-    // prdsu->Length is the number of unicode characters
-    WideCharToMultiByte(CP_ACP, 0, prdsu->NameString, prdsu->Length,
-                        buffer, cBytes, 0, 0);
-    buffer[ min(cBytes-1,prdsu->Length) ] = 0;  // Null terminate it!!!
-}
-
-//
-// Dump the information about one resource directory entry.  If the
-// entry is for a subdirectory, call the directory dumping routine
-// instead of printing information in this routine.
-//
-void DumpResourceEntry
-(
-    PIMAGE_RESOURCE_DIRECTORY_ENTRY resDirEntry,
-    DWORD resourceBase,
-    DWORD level
-)
-{
-    UINT i;
-    char nameBuffer[128];
-    PIMAGE_RESOURCE_DATA_ENTRY pResDataEntry;
-    
-    if ( resDirEntry->OffsetToData & IMAGE_RESOURCE_DATA_IS_DIRECTORY )
-    {
-        DumpResourceDirectory( (PIMAGE_RESOURCE_DIRECTORY)
-            ((resDirEntry->OffsetToData & 0x7FFFFFFF) + resourceBase),
-            resourceBase, level, resDirEntry->Name);
-        return;
-    }
-
-    // Spit out the spacing for the level indentation
-    for ( i=0; i < level; i++ )
-        printf("    ");
-
-    if ( resDirEntry->Name & IMAGE_RESOURCE_NAME_IS_STRING )
-    {
-        GetResourceNameFromId(resDirEntry->Name, resourceBase, nameBuffer,
-                              sizeof(nameBuffer));
-        printf("Name: %s  DataEntryOffs: %08X\n",
-            nameBuffer, resDirEntry->OffsetToData);
-    }
-    else
-    {
-        printf("ID: %08X  DataEntryOffs: %08X\n",
-                resDirEntry->Name, resDirEntry->OffsetToData);
-    }
-    
-    // the resDirEntry->OffsetToData is a pointer to an
-    // IMAGE_RESOURCE_DATA_ENTRY.  Go dump out that information.  First,
-    // spit out the proper indentation
-    for ( i=0; i < level; i++ )
-        printf("    ");
-    
-    pResDataEntry = (PIMAGE_RESOURCE_DATA_ENTRY)
-                    (resourceBase + resDirEntry->OffsetToData);
-    printf("DataRVA: %05X  DataSize: %05X  CodePage: %X\n",
-            pResDataEntry->OffsetToData, pResDataEntry->Size,
-            pResDataEntry->CodePage);
-}
-
-//
-// Dump the information about one resource directory.
-//
-void DumpResourceDirectory
-(
-    PIMAGE_RESOURCE_DIRECTORY resDir,
-    DWORD resourceBase,
-    DWORD level,
-    DWORD resourceType
-)
-{
-    PIMAGE_RESOURCE_DIRECTORY_ENTRY resDirEntry;
-    char szType[64];
-    UINT i;
-
-    // Level 1 resources are the resource types
-    if ( level == 1 )
-    {
-		printf( "    ---------------------------------------------------"
-	            "-----------\n" );
-
-		if ( resourceType & IMAGE_RESOURCE_NAME_IS_STRING )
-		{
-			GetResourceNameFromId( resourceType, resourceBase,
-									szType, sizeof(szType) );
-		}
-		else
-		{
-	        GetResourceTypeName( resourceType, szType, sizeof(szType) );
-		}
-	}
-    else    // All other levels, just print out the regular id or name
-    {
-        GetResourceNameFromId( resourceType, resourceBase, szType,
-                               sizeof(szType) );
-    }
-	    
-    // Spit out the spacing for the level indentation
-    for ( i=0; i < level; i++ )
-        printf("    ");
-
-    printf(
-        "ResDir (%s) Entries:%02X (Named:%02X, ID:%02X) TimeDate:%08X",
-        szType, resDir->NumberOfNamedEntries+ resDir->NumberOfIdEntries,
-        resDir->NumberOfNamedEntries, resDir->NumberOfIdEntries,
-        resDir->TimeDateStamp );
-        
-	if ( resDir->MajorVersion || resDir->MinorVersion )
-		printf( " Vers:%u.%02u", resDir->MajorVersion, resDir->MinorVersion );
-	if ( resDir->Characteristics)
-		printf( " Char:%08X", resDir->Characteristics );
-	printf( "\n" );
-
-	//
-	// The "directory entries" immediately follow the directory in memory
-	//
-    resDirEntry = (PIMAGE_RESOURCE_DIRECTORY_ENTRY)(resDir+1);
-
-	// If it's a stringtable, save off info for future use
-	if ( level == 1 && (resourceType == (WORD)RT_STRING))
-	{
-		pStrResEntries = resDirEntry;
-		cStrResEntries = resDir->NumberOfIdEntries;
-	}
-
-	// If it's a stringtable, save off info for future use
-	if ( level == 1 && (resourceType == (WORD)RT_DIALOG))
-	{
-		pDlgResEntries = resDirEntry;
-		cDlgResEntries = resDir->NumberOfIdEntries;
-	}
-	    
-    for ( i=0; i < resDir->NumberOfNamedEntries; i++, resDirEntry++ )
-        DumpResourceEntry(resDirEntry, resourceBase, level+1);
-
-    for ( i=0; i < resDir->NumberOfIdEntries; i++, resDirEntry++ )
-        DumpResourceEntry(resDirEntry, resourceBase, level+1);
-}
+//============================================================================
 
 //
 // Top level routine called to dump out the entire resource hierarchy
 //
-void DumpResourceSection(DWORD base, PIMAGE_NT_HEADERS pNTHeader)
+template <class T> void DumpResourceSection(PBYTE pImageBase, T * pNTHeader)	// 'T' = PIMAGE_NT_HEADERS 32/64
 {
 	DWORD resourcesRVA;
-    PIMAGE_RESOURCE_DIRECTORY resDir;
+    PBYTE pResDir;
+
+	bool bIs64Bit = ( pNTHeader->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC );
 
 	resourcesRVA = GetImgDirEntryRVA(pNTHeader, IMAGE_DIRECTORY_ENTRY_RESOURCE);
 	if ( !resourcesRVA )
 		return;
 
-    resDir = (PIMAGE_RESOURCE_DIRECTORY)
-    		GetPtrFromRVA( resourcesRVA, pNTHeader, base );
+    pResDir = (PBYTE)GetPtrFromRVA( resourcesRVA, pNTHeader, pImageBase );
 
-	if ( !resDir )
+	if ( !pResDir )
 		return;
 		
     printf("Resources (RVA: %X)\n", resourcesRVA );
 
-    DumpResourceDirectory(resDir, (DWORD)resDir, 0, 0);
+    DumpResourceDirectory((PIMAGE_RESOURCE_DIRECTORY)pResDir, pResDir, 0, 0);
 
 	printf( "\n" );
 
 	if ( !fShowResources )
 		return;
 		
-	if ( cStrResEntries )
+	if ( g_cStrResEntries )
 	{
 		printf( "String Table\n" );
 
-		DumpStringTable( 	base, pNTHeader, (DWORD)resDir,
-							pStrResEntries, cStrResEntries );
+		if ( bIs64Bit )
+		{
+			DumpStringTable( pImageBase, (PIMAGE_NT_HEADERS64)pNTHeader, pResDir, g_pStrResEntries, g_cStrResEntries );
+		}
+		else
+		{
+			DumpStringTable( pImageBase, (PIMAGE_NT_HEADERS32)pNTHeader, pResDir, g_pStrResEntries, g_cStrResEntries );
+		}
 		printf( "\n" );
 	}
 
-	if ( cDlgResEntries )
+	if ( g_cDlgResEntries )
 	{
 		printf( "Dialogs\n" );
 
-		DumpDialogs( 	base, pNTHeader, (DWORD)resDir,
-						pDlgResEntries, cDlgResEntries );
+		if ( bIs64Bit )
+		{
+			DumpDialogs( pImageBase, (PIMAGE_NT_HEADERS64)pNTHeader, pResDir, g_pDlgResEntries, g_cDlgResEntries );
+		}
+		else
+		{
+			DumpDialogs( pImageBase, (PIMAGE_NT_HEADERS32)pNTHeader, pResDir, g_pDlgResEntries, g_cDlgResEntries );
+		}
 		printf( "\n" );
 	}
+
+	printf( "\n" );
+}
+
+void DumpResources( PBYTE pImageBase, PIMAGE_NT_HEADERS pNTHeader )
+{
+	if ( pNTHeader->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC )
+		DumpResourceSection( pImageBase, (PIMAGE_NT_HEADERS64)pNTHeader );
+	else
+		DumpResourceSection( pImageBase, (PIMAGE_NT_HEADERS32)pNTHeader );
 }

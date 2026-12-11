@@ -1,6 +1,6 @@
 //==================================
-// PEDUMP - Matt Pietrek 1997
-// FILE: COMMON.C
+// PEDUMP - Matt Pietrek 1997-2001
+// FILE: COMMON.CPP
 //==================================
 
 #include <windows.h>
@@ -12,6 +12,7 @@
 #include "COFFSymbolTable.h"
 #include "extrnvar.h"
 #include "cv_dbg.h"
+#include "cvsymbols.h"
 
 //
 // Dump the COFF debug information header
@@ -102,7 +103,7 @@ void GetSectionName(WORD section, PSTR buffer, unsigned cbBuffer)
 //
 // Dumps a COFF symbol table from an EXE or OBJ
 //
-void DumpSymbolTable( PCOFFSymbolTable pSymTab )
+void DumpCOFFSymbolTable( PCOFFSymbolTable pSymTab )
 {
     printf( "Symbol Table - %X entries  (* = auxillary symbol)\n",
     		pSymTab->GetNumberOfSymbols() );
@@ -149,22 +150,35 @@ void DumpMiscDebugInfo( PIMAGE_DEBUG_MISC pMiscDebugInfo )
 	printf( "  %s\n", pMiscDebugInfo->Data );
 }
 
-void DumpCVDebugInfo( PDWORD pCVHeader )
+void DumpCVDebugInfoRecord( PDWORD pCVHeader )
 {
 	PPDB_INFO pPDBInfo;
 
 	printf( "CodeView Signature: %08X\n", *pCVHeader );
 
-	if ( '01BN' != *pCVHeader )
+	if ( 'SDSR' == (UINT32)*pCVHeader )
+	{
+		printf( "New format Visual Studio .NET (or later) debug information\n" );
+		return;
+	}
+
+	if ( 'BN' != (unsigned short)*pCVHeader )
 	{
 		printf( "Unhandled CodeView Information format %.4s\n", pCVHeader );
 		return;
 	}
 
-	pPDBInfo = (PPDB_INFO)pCVHeader;
+	if ( '01BN' == (unsigned short)*pCVHeader )	// NB10 == PDB file info
+	{
+		pPDBInfo = (PPDB_INFO)pCVHeader;
 
-	printf( "  Offset: %08X  Signature: %08X  Age: %08X\n",
-			pPDBInfo->Offset, pPDBInfo->sig, pPDBInfo->age );
-	printf( "  File: %s\n", pPDBInfo->PdbName );
+		printf( "  Offset: %08X  Signature: %08X  Age: %08X\n",
+				pPDBInfo->Offset, pPDBInfo->sig, pPDBInfo->age );
+		printf( "  File: %s\n", pPDBInfo->PdbName );
+	}
+	else	// Should be NB09 or NB11
+	{
+		DumpCVSymbolTable( (PBYTE)pCVHeader, g_pMappedFileBase );
+	}
 }
 
