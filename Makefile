@@ -4,7 +4,7 @@ CPPFLAGS = -fpermissive -Wno-write-strings -Wno-format
 
 LDFLAGS = -lstdc++
 
-CPPS = coffsymboltable.cpp common.cpp dbgdump.cpp exedump.cpp libdump.cpp objdump.cpp pedump.cpp resdump.cpp romimage.cpp symboltablesupport.cpp
+CPPS = coffsymboltable.cpp COMMON.cpp CVSymbols.CPP DBGDUMP.cpp EXEDUMP.cpp LIBDUMP.cpp OBJDUMP.cpp PEDUMP.cpp resdump.cpp romimage.cpp symboltablesupport.cpp
 OBJS = $(CPPS:.cpp=.o)
 
 clean:
